@@ -420,12 +420,12 @@ static void mtdoops_do_dump(struct kmsg_dumper *dumper,
 	if(cxt->mtd == NULL)
 		return;
 
-	if(reason == KMSG_DUMP_SHUTDOWN ||
-		reason == KMSG_DUMP_EMERG)
+	if (reason == MTD_DUMP_SHUTDOWN ||
+		reason == MTD_DUMP_EMERG)
 		return;
 	
 	/* Only dump oopses if dump_oops is set */
-	if (reason == KMSG_DUMP_OOPS && !dump_oops)
+	if (reason == MTD_DUMP_OOPS && !dump_oops)
 		return;
 
 	do_dump_count++;
@@ -484,7 +484,7 @@ static void mtdoops_do_dump(struct kmsg_dumper *dumper,
 	} else
 		pr_err("mtdoops: read pmsg failed sig = 0x%x \n", p_hdr->sig);
 
-	if (reason == KMSG_DUMP_OOPS || reason == KMSG_DUMP_PANIC) {
+	if (reason == MTD_DUMP_OOPS || reason == MTD_DUMP_PANIC) {
 		/* Panics must be written immediately */
 		mtdoops_write(cxt, 1);
 	} else {
@@ -501,7 +501,7 @@ static int mtdoops_reboot_nb_handle(struct notifier_block *this,
 {
 	enum mtd_dump_reason reason;
 	struct mtdoops_context *cxt = &oops_cxt;
-	printk(KERN_ERR "func = %s   line=%d   SYSTEM_RESTART = %d \n   event = %d", __func__,__LINE__,event,SYSTEM_RESTART);
+	printk(KERN_ERR "func = %s   line=%d   SYSTEM_RESTART = %d \n   event = %lu", __func__,__LINE__,SYSTEM_RESTART,event);
 
 	if (event == SYS_RESTART)
 		reason = MTD_DUMP_RESTART;
