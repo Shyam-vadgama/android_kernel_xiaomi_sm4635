@@ -61,6 +61,9 @@
 #define WLS_FW_BUF_SIZE			128
 #define DEFAULT_RESTRICT_FCC_UA		1000000
 #define CHG_DEBUG_DATA_LEN		200
+#define SMART_CHG_BYPASS_ENABLE		0x010011
+#define SMART_CHG_BYPASS_EXIT		0x10
+#define SMART_CHG_BYPASS_CLEAR		0x0
 
 enum usb_port_id {
 	USB_1_PORT_ID,
@@ -330,6 +333,7 @@ struct battery_chg_dev {
 	u8				chg_ctrl_start_thr;
 	u8				chg_ctrl_end_thr;
 	bool				chg_ctrl_en;
+	bool				bypass_chg_en;
 	bool				usb_active[NUM_USB_PORTS];
 	/* To track the driver initialization status */
 	bool				initialized;
@@ -1670,6 +1674,10 @@ static int battery_psy_get_prop(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_STATUS:
 		if (usb_psy != NULL) {
 			rc = usb_psy_get_prop(usb_psy, POWER_SUPPLY_PROP_ONLINE, &val);
+			if (bcdev->bypass_chg_en && val.intval == 1) {
+				pval->intval = POWER_SUPPLY_STATUS_NOT_CHARGING;
+				break;
+			}
 			if (val.intval == 1 && pst->prop[prop_id] != POWER_SUPPLY_STATUS_FULL)
 				pval->intval = POWER_SUPPLY_STATUS_CHARGING;
 			else
@@ -1830,6 +1838,81 @@ static const struct power_supply_desc batt_psy_desc = {
 	.property_is_writeable	= battery_psy_prop_is_writeable,
 };
 
+static int battery_chg_set_bypass(struct battery_chg_dev *bcdev, bool enable)
+{
+	int rc;
+
+	if (enable == bcdev->bypass_chg_en)
+		return 0;
+
+	if (enable) {
+		rc = write_property_id(bcdev, &bcdev->psy_list[PSY_TYPE_XM],
+					XM_POWER_SUPPLY_PROP_SMART_CHG,
+					SMART_CHG_BYPASS_ENABLE);
+		if (rc < 0)
+			return rc;
+	} else {
+		rc = write_property_id(bcdev, &bcdev->psy_list[PSY_TYPE_XM],
+					XM_POWER_SUPPLY_PROP_SMART_CHG,
+					SMART_CHG_BYPASS_EXIT);
+		if (rc < 0)
+			return rc;
+
+		rc = write_property_id(bcdev, &bcdev->psy_list[PSY_TYPE_XM],
+					XM_POWER_SUPPLY_PROP_SMART_CHG,
+					SMART_CHG_BYPASS_CLEAR);
+		if (rc < 0)
+			return rc;
+	}
+
+	bcdev->bypass_chg_en = enable;
+	if (bcdev->psy_list[PSY_TYPE_BATTERY].psy)
+		power_supply_changed(bcdev->psy_list[PSY_TYPE_BATTERY].psy);
+
+	return 0;
+}
+
+static ssize_t charging_enabled_store(struct device *dev,
+				      struct device_attribute *attr,
+				      const char *buf, size_t count)
+{
+	struct power_supply *psy = dev_get_drvdata(dev);
+	struct battery_chg_dev *bcdev = psy ? power_supply_get_drvdata(psy) : NULL;
+	bool val;
+	int rc;
+
+	if (!bcdev)
+		return -ENODEV;
+
+	if (kstrtobool(buf, &val))
+		return -EINVAL;
+
+	rc = battery_chg_set_bypass(bcdev, !val);
+	if (rc < 0)
+		return rc;
+
+	return count;
+}
+
+static ssize_t charging_enabled_show(struct device *dev,
+				     struct device_attribute *attr, char *buf)
+{
+	struct power_supply *psy = dev_get_drvdata(dev);
+	struct battery_chg_dev *bcdev = psy ? power_supply_get_drvdata(psy) : NULL;
+
+	if (!bcdev)
+		return -ENODEV;
+
+	return scnprintf(buf, PAGE_SIZE, "%d\n", !bcdev->bypass_chg_en);
+}
+static DEVICE_ATTR_RW(charging_enabled);
+
+static struct attribute *batt_psy_attrs[] = {
+	&dev_attr_charging_enabled.attr,
+	NULL,
+};
+ATTRIBUTE_GROUPS(batt_psy);
+
 static int battery_chg_init_psy(struct battery_chg_dev *bcdev)
 {
 	struct power_supply_config psy_cfg = {};
@@ -1867,6 +1950,7 @@ static int battery_chg_init_psy(struct battery_chg_dev *bcdev)
 		return rc;
 	}
 
+	psy_cfg.attr_grp = batt_psy_groups;
 	bcdev->psy_list[PSY_TYPE_BATTERY].psy =
 		devm_power_supply_register(bcdev->dev, &batt_psy_desc,
 						&psy_cfg);
@@ -2852,8 +2936,46 @@ static ssize_t smart_chg_store (struct class *c,
 	if (rc < 0)
 		return rc;
 
+	if (val == SMART_CHG_BYPASS_ENABLE)
+		bcdev->bypass_chg_en = true;
+	else if (val == SMART_CHG_BYPASS_EXIT || val == SMART_CHG_BYPASS_CLEAR)
+		bcdev->bypass_chg_en = false;
+
 	return count;
 }
+
+static ssize_t bypass_charging_store(struct class *c,
+				     struct class_attribute *attr,
+				     const char *buf, size_t count)
+{
+	struct battery_chg_dev *bcdev = gbcdev;
+	bool val;
+	int rc;
+
+	if (!bcdev)
+		return -ENODEV;
+
+	if (kstrtobool(buf, &val))
+		return -EINVAL;
+
+	rc = battery_chg_set_bypass(bcdev, val);
+	if (rc < 0)
+		return rc;
+
+	return count;
+}
+
+static ssize_t bypass_charging_show(struct class *c,
+				    struct class_attribute *attr, char *buf)
+{
+	struct battery_chg_dev *bcdev = gbcdev;
+
+	if (!bcdev)
+		return -ENODEV;
+
+	return scnprintf(buf, PAGE_SIZE, "%d\n", bcdev->bypass_chg_en);
+}
+static CLASS_ATTR_RW(bypass_charging);
 
 static ssize_t smart_chg_show(struct class *c, 
 			      struct class_attribute *attr,
@@ -2976,6 +3098,7 @@ static struct attribute *battery_class_attrs[] = {
   	&class_attr_raw_soc.attr,
 	&class_attr_smart_batt.attr,
 	&class_attr_smart_chg.attr,
+	&class_attr_bypass_charging.attr,
   	&class_attr_battery_type.attr,
 	&class_attr_blank_status.attr,
 	&class_attr_screen_cctog.attr,
